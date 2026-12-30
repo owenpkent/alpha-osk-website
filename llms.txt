@@ -23,7 +23,7 @@ GPU requirement, and the model never leaves the machine.
 
 Key facts:
 
-- Licence: MIT. Free for personal and commercial use. No account, no subscription.
+- Licence: Apache 2.0. Free for personal and commercial use. No account, no subscription.
 - Platforms: Windows 10/11 (EV-signed installer, auto-updating) and Linux
   (AppImage, requires xdotool on X11 or ydotool on Wayland). macOS is in
   progress and not released.
