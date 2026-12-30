@@ -206,10 +206,21 @@ automatically earn a paragraph there. Before adding one, check whether a screens
 shows it and whether the FAQ is the better home, because the section grew to ten prose cards
 beside seven captioned screenshots once already and half of it was saying things twice.
 
-The version number is **not** in this repo. `scripts/alphaosk.js` reads the latest release from
-the GitHub releases API at page load, so a release never requires a site edit. If that request
-fails the buttons fall back to the static text in the markup, which is why none of them say a
-version number on their own.
+The version number is **not** in this repo. `scripts/alphaosk.js` reads the newest release from
+the GitHub releases API at page load, so a release never requires a site edit. If that fails the
+buttons fall back to the static text in the markup, which is why none of them say a version
+number on their own.
+
+"Newest" is not the release GitHub marks `latest`. That mark is parked on v2.0.1 for good, for
+the sake of installs that can update no further (see *When the certificate is renewed* in the
+app repo's `docs/build/AUTO_UPDATE.md`), and every later release is published with
+`--latest=false`. So the script makes two requests, `releases/latest` and
+`releases?per_page=10`, and offers the highest version found in either, by the updater's own
+rules (`check_for_update` in the app's `src/updater.py`): drafts and pre-releases are skipped,
+the tag must be exactly `vMAJOR.MINOR.PATCH`, and the release must carry
+`Alpha-OSK-Setup-{version}.exe`. If the list request fails the buttons offer `latest`; if both
+fail, the static text stands. `tests/release-lookup.test.js` covers each of those cases against
+the real script with no dependencies: `node --test`.
 
 That same response is what makes a Download button download. Every one of them carries a
 `data-download` attribute and ships with an href that is a page rather than a file; when the

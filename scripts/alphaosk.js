@@ -84,18 +84,125 @@
 
   /* ---------- Release version and direct downloads ---------- */
 
-  /* One request answers two questions. Every download button ships pointing at
+  /* One release answers two questions. Every download button ships pointing at
      the releases page, which is the href that is always right and always costs
      the visitor a second page and a hunt through the assets for the one file
      they wanted. The release JSON names those assets, so once it lands each
      button is pointed straight at its own file and the click downloads.
 
+     Which release takes two requests. The repository's "latest" is parked on
+     v2.0.1 for good: installs up to 2.0.0 read "latest" alone and trust only
+     the 2026 signing certificate, so it has to keep naming the last release
+     signed with that certificate, and every release after it is published
+     with --latest=false. Those are found in the release list. Both are read
+     and the highest version wins, which is what the application's own updater
+     does (check_for_update in src/updater.py of the app repo), under the same
+     rules: no drafts, no pre-releases, a plain vMAJOR.MINOR.PATCH tag, and the
+     installer attached under its exact name.
+
      data-download carries the extension of the file a button is for rather
      than its name, because the version number is part of every asset name and
      so no name is stable enough to hard-code.
 
-     Both halves fail the same way: the markup is left exactly as it was
-     served, which is a working page either way. */
+     Either request may fail without costing the other's answer: with no list
+     the buttons offer "latest", as they did when it was the only request. With
+     neither, the markup is left exactly as it was served, which is a working
+     page either way. */
+
+  var RELEASES_API = "https://api.github.com/repos/owenpkent/alpha-osk-releases/releases";
+
+  // A request that never answers would otherwise hold back the one that did,
+  // because the buttons wait for both.
+  var RELEASE_TIMEOUT_MS = 8000;
+
+  // Where GitHub serves release files from: the hosts the updater accepts. A
+  // URL anywhere else is not put behind a button.
+  var DOWNLOAD_HOSTS = [
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com"
+  ];
+
+  /* One answer from the releases API, or null. It never rejects: a failure of
+     any kind (rate limit, offline, blocked, too slow, not JSON) is the same
+     "no answer" to the caller. */
+
+  function fetchRelease(url) {
+    var options = { headers: { Accept: "application/vnd.github+json" } };
+    var timer = null;
+    if (window.AbortController) {
+      var controller = new AbortController();
+      options.signal = controller.signal;
+      timer = setTimeout(function () {
+        controller.abort();
+      }, RELEASE_TIMEOUT_MS);
+    }
+
+    return fetch(url, options)
+      .then(function (response) {
+        if (!response.ok) throw new Error("release lookup failed: " + response.status);
+        return response.json();
+      })
+      .then(
+        function (data) {
+          clearTimeout(timer);
+          return data;
+        },
+        function () {
+          clearTimeout(timer);
+          return null;
+        }
+      );
+  }
+
+  function isSafeDownloadUrl(url) {
+    if (typeof url !== "string") return false;
+    var parsed;
+    try {
+      parsed = new URL(url);
+    } catch (err) {
+      return false;
+    }
+    return parsed.protocol === "https:" && DOWNLOAD_HOSTS.indexOf(parsed.hostname.toLowerCase()) !== -1;
+  }
+
+  /* One release record as something the buttons can offer, or null. "latest"
+     is never a draft or a pre-release; a list entry can be. The tag is matched
+     whole, so v2.1.0-rc1 is refused rather than read as 2.1.0. */
+
+  function vetRelease(record) {
+    if (!record || typeof record !== "object") return null;
+    if (record.draft === true || record.prerelease === true) return null;
+    if (typeof record.tag_name !== "string") return null;
+
+    var match = /^v?(\d+)\.(\d+)\.(\d+)$/i.exec(record.tag_name.trim());
+    if (!match) return null;
+    var parts = [Number(match[1]), Number(match[2]), Number(match[3])];
+    var number = parts.join(".");
+
+    var assets = (Array.isArray(record.assets) ? record.assets : []).filter(function (asset) {
+      return asset && typeof asset.name === "string" && isSafeDownloadUrl(asset.browser_download_url);
+    });
+
+    // A release without the installer is one still being published, or not
+    // one of ours.
+    var installer = null;
+    for (var i = 0; i < assets.length; i++) {
+      if (assets[i].name === "Alpha-OSK-Setup-" + number + ".exe") installer = assets[i];
+    }
+    if (!installer) return null;
+
+    // Tags are published as vX.Y.Z; show them the same way.
+    return { parts: parts, version: "v" + number, assets: assets, installer: installer };
+  }
+
+  // Numbers, not strings: 2.0.10 is newer than 2.0.9.
+  function isNewerRelease(a, b) {
+    for (var i = 0; i < 3; i++) {
+      if (a.parts[i] !== b.parts[i]) return a.parts[i] > b.parts[i];
+    }
+    return false;
+  }
 
   function initRelease() {
     var labels = document.querySelectorAll("[data-version-label]");
@@ -109,19 +216,20 @@
       el.dataset.baseText = el.textContent.trim();
     });
 
-    fetch("https://api.github.com/repos/owenpkent/alpha-osk-releases/releases/latest", {
-      headers: { Accept: "application/vnd.github+json" }
-    })
-      .then(function (response) {
-        if (!response.ok) throw new Error("release lookup failed: " + response.status);
-        return response.json();
-      })
-      .then(function (release) {
-        var tag = (release && release.tag_name) || "";
-        // Tags are published as vX.Y.Z; show them the same way.
-        if (!/^v?\d+\.\d+\.\d+/.test(tag)) return;
-        var version = tag.charAt(0) === "v" ? tag : "v" + tag;
-        var assets = (release && release.assets) || [];
+    Promise.all([
+      fetchRelease(RELEASES_API + "/latest"),
+      fetchRelease(RELEASES_API + "?per_page=10")
+    ])
+      .then(function (answers) {
+        var records = [answers[0]].concat(Array.isArray(answers[1]) ? answers[1] : []);
+        var release = null;
+        for (var i = 0; i < records.length; i++) {
+          var found = vetRelease(records[i]);
+          // Strictly newer, so a tie keeps the "latest" record's answer.
+          if (found && (!release || isNewerRelease(found, release))) release = found;
+        }
+        if (!release) return;
+        var version = release.version;
 
         Array.prototype.forEach.call(labels, function (el) {
           el.textContent = version + " · " + el.dataset.baseText;
@@ -130,7 +238,9 @@
         Array.prototype.forEach.call(buttons, function (el) {
           var auto = el.dataset.download === "auto";
           var wanted = auto ? platformExtension() : el.dataset.download;
-          var asset = findAsset(assets, wanted);
+          // The Windows file is the installer the release was accepted for,
+          // not whichever .exe happens to be listed first.
+          var asset = wanted === "exe" ? release.installer : findAsset(release.assets, wanted);
           // Nothing published that this button can offer this visitor. Most of
           // them are right to keep the href they were served with, which is the
           // releases page for the platform cards and the Download section for
@@ -164,7 +274,8 @@
         });
       })
       .catch(function () {
-        /* Rate limited, offline, or blocked. The markup as served stands. */
+        /* Neither request can reject, so this is a release shaped in a way the
+           code above did not expect. The markup as served stands. */
       });
   }
 
