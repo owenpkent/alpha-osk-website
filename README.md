@@ -217,10 +217,35 @@ app repo's `docs/build/AUTO_UPDATE.md`), and every later release is published wi
 `--latest=false`. So the script makes two requests, `releases/latest` and
 `releases?per_page=10`, and offers the highest version found in either, by the updater's own
 rules (`check_for_update` in the app's `src/updater.py`): drafts and pre-releases are skipped,
-the tag must be exactly `vMAJOR.MINOR.PATCH`, and the release must carry
-`Alpha-OSK-Setup-{version}.exe`. If the list request fails the buttons offer `latest`; if both
-fail, the static text stands. `tests/release-lookup.test.js` covers each of those cases against
-the real script with no dependencies: `node --test`.
+the tag must be `MAJOR.MINOR.PATCH` with nothing after it, and the release must carry
+`Alpha-OSK-Setup-{version}.exe` with its upload finished. If the list request fails, or has not
+answered after 8 seconds, the buttons offer `latest`; if both fail, the static text stands.
+`tests/release-lookup.test.js` covers each of those cases against the real script with no
+dependencies: `node --test`.
+
+Two of those rules are easy to misread:
+
+- **Publish tags as `vX.Y.Z`. That is the convention, not the parser.** `2.0.2` and `V2.0.2` are
+  accepted as well, because the installed app accepts them (it strips any leading `v` or `V`)
+  and the site must not disagree with it about which release exists. What is refused is
+  anything after the numbers: `v2.0.2-rc1` is skipped, not read as 2.0.2. So a release that does
+  not show up is not explained by a missing `v`.
+- **A file that is listed is not always a file that is there.** A failed upload leaves an asset
+  under the right name with `state: "starter"` and a size of 0, and one still in progress is
+  `open`. A release whose installer is in either state, or is empty, is skipped as if the
+  installer were missing, so the buttons stay on the newest release that can be downloaded
+  and never move to an empty file. The same goes for the AppImage on the Linux card.
+
+**The rules live in two programs, so they are pinned by one file.**
+`tests/release-selection-cases.json` is a list of API answers and the version each must produce.
+The same file, byte for byte, is `tests/data/release_selection_cases.json` in the app repo, where
+it runs against the updater. A change to what either program accepts starts as a change to that
+file, copied to both repos in the same sitting.
+
+Known limit: the Linux card looks for an AppImage on the offered release only. No release has
+carried one. Once one does, a later Windows-only release would put the card back on "Build it
+from source" although an older AppImage exists, so from then on either every release carries
+one or the card has to look back through the list.
 
 That same response is what makes a Download button download. Every one of them carries a
 `data-download` attribute and ships with an href that is a page rather than a file; when the

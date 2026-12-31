@@ -97,8 +97,10 @@
      with --latest=false. Those are found in the release list. Both are read
      and the highest version wins, which is what the application's own updater
      does (check_for_update in src/updater.py of the app repo), under the same
-     rules: no drafts, no pre-releases, a plain vMAJOR.MINOR.PATCH tag, and the
-     installer attached under its exact name.
+     rules: no drafts, no pre-releases, a tag that is MAJOR.MINOR.PATCH and
+     nothing after it, and the installer attached under its exact name with its
+     upload finished. tests/release-selection-cases.json holds those rules as
+     cases, and the same file is run against the updater in the app repo.
 
      data-download carries the extension of the file a button is for rather
      than its name, because the version number is part of every asset name and
@@ -125,34 +127,43 @@
 
   /* One answer from the releases API, or null. It never rejects: a failure of
      any kind (rate limit, offline, blocked, too slow, not JSON) is the same
-     "no answer" to the caller. */
+     "no answer" to the caller.
+
+     The timer gives the answer itself; it does not wait for the request to
+     notice it was cancelled. A browser with fetch but no AbortController
+     cannot cancel anything, and there a stalled list would otherwise hold
+     back a "latest" that answered at once. */
 
   function fetchRelease(url) {
     var options = { headers: { Accept: "application/vnd.github+json" } };
-    var timer = null;
-    if (window.AbortController) {
-      var controller = new AbortController();
-      options.signal = controller.signal;
-      timer = setTimeout(function () {
-        controller.abort();
-      }, RELEASE_TIMEOUT_MS);
-    }
+    var controller = window.AbortController ? new AbortController() : null;
+    if (controller) options.signal = controller.signal;
 
-    return fetch(url, options)
-      .then(function (response) {
-        if (!response.ok) throw new Error("release lookup failed: " + response.status);
-        return response.json();
-      })
-      .then(
-        function (data) {
-          clearTimeout(timer);
-          return data;
-        },
-        function () {
-          clearTimeout(timer);
-          return null;
-        }
-      );
+    return new Promise(function (resolve) {
+      var timer = setTimeout(function () {
+        resolve(null);
+        if (controller) controller.abort();
+      }, RELEASE_TIMEOUT_MS);
+
+      function answer(data) {
+        clearTimeout(timer);
+        resolve(data);
+      }
+
+      // Called inside the chain, so a fetch that throws where it should
+      // reject is "no answer" as well.
+      Promise.resolve()
+        .then(function () {
+          return fetch(url, options);
+        })
+        .then(function (response) {
+          if (!response.ok) throw new Error("release lookup failed: " + response.status);
+          return response.json();
+        })
+        .then(answer, function () {
+          answer(null);
+        });
+    });
   }
 
   function isSafeDownloadUrl(url) {
@@ -166,26 +177,49 @@
     return parsed.protocol === "https:" && DOWNLOAD_HOSTS.indexOf(parsed.hostname.toLowerCase()) !== -1;
   }
 
+  /* False when the API says the file is not all there. A failed upload leaves
+     an asset under the right name with state "starter" and no bytes, and one
+     still in progress is "open"; a button on either downloads nothing. The
+     release is then skipped like one with no installer at all, so the next
+     newest that can be downloaded is offered instead.
+
+     Refused on what the record says, not on what it leaves out: GitHub sends
+     both fields with every asset, and their absence is no sign of a failure. */
+
+  function isFinishedUpload(asset) {
+    if (asset.state !== undefined && asset.state !== null && asset.state !== "uploaded") return false;
+    if (asset.size !== undefined && asset.size !== null) {
+      if (typeof asset.size !== "number" || !(asset.size > 0)) return false;
+    }
+    return true;
+  }
+
   /* One release record as something the buttons can offer, or null. "latest"
      is never a draft or a pre-release; a list entry can be. The tag is matched
-     whole, so v2.1.0-rc1 is refused rather than read as 2.1.0. */
+     whole, so v2.1.0-rc1 is refused rather than read as 2.1.0.
+
+     Releases are published as vX.Y.Z. What is accepted is wider, and is the
+     updater's rule (_parse_version strips any leading v or V): 2.0.2 and
+     V2.0.2 are read as 2.0.2 too. Narrowing it here would make the site and
+     the installed app disagree about which release exists. */
 
   function vetRelease(record) {
     if (!record || typeof record !== "object") return null;
     if (record.draft === true || record.prerelease === true) return null;
     if (typeof record.tag_name !== "string") return null;
 
-    var match = /^v?(\d+)\.(\d+)\.(\d+)$/i.exec(record.tag_name.trim());
+    var match = /^v*(\d+)\.(\d+)\.(\d+)$/i.exec(record.tag_name.trim());
     if (!match) return null;
     var parts = [Number(match[1]), Number(match[2]), Number(match[3])];
     var number = parts.join(".");
 
     var assets = (Array.isArray(record.assets) ? record.assets : []).filter(function (asset) {
-      return asset && typeof asset.name === "string" && isSafeDownloadUrl(asset.browser_download_url);
+      return asset && typeof asset.name === "string" &&
+        isSafeDownloadUrl(asset.browser_download_url) && isFinishedUpload(asset);
     });
 
-    // A release without the installer is one still being published, or not
-    // one of ours.
+    // A release without a finished installer is one still being published,
+    // one whose upload failed, or not one of ours.
     var installer = null;
     for (var i = 0; i < assets.length; i++) {
       if (assets[i].name === "Alpha-OSK-Setup-" + number + ".exe") installer = assets[i];
